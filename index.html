@@ -55,27 +55,79 @@
             </div>
           </div>
           <p id="intro" class="intro"></p>
-          <p id="freshness" class="muted"></p>
+
         </div>
         <div class="header-actions"><button id="refresh-button" class="ghost" type="button">Check for updates</button><button id="lock-button" class="ghost">Lock</button></div>
+        <p id="freshness" class="muted"></p>
       </header>
       <p id="refresh-status" class="refresh-status" role="status"></p>
+
+      <section id="nearby" class="nearby hidden" aria-labelledby="nearby-title">
+        <form id="place-form" autocomplete="off">
+          <svg class="landscape" viewBox="0 0 495 160" preserveAspectRatio="xMaxYMax slice" aria-hidden="true">
+            <circle cx="343" cy="76" r="53" fill="#fbc974"/>
+            <path fill="#459181" d="M0 144Q90 65 202 101T406 74T525 57V160H0Z"/>
+            <path fill="#307565" d="M0 137Q92 122 161 115T337 95Q391 112 495 75V160H0Z"/>
+            <path fill="#13554b" d="M0 157Q92 94 225 125T394 117T505 103V160H0Z"/>
+            <path fill="#0e443e" d="M0 160Q94 118 223 139T495 124V160Z"/>
+            <path d="M80 161Q267 119 234 106C197 90 250 80 338 101" fill="none" stroke="#ffe4a6" stroke-width="2.4" stroke-linecap="round" stroke-dasharray="3 8"/>
+            <g fill="#143f38">
+              <path d="M411 109V70l-14 29h8l-13 16h39l-13-16h8l-15-29M441 102V56l-15 32h8l-14 20h43l-15-20h9l-16-32"/>
+              <path d="M343 101C337 96 318 77 318 62a25 25 0 1 1 50 0c0 15-19 34-25 39Z"/>
+            </g>
+            <circle cx="343" cy="62" r="10" fill="#ffdf9d"/>
+            <path d="M228 47q8-5 15 2 5-9 14-7m-69 23q6-4 12 1 4-7 12-6" stroke="#b8e0d2" fill="none" stroke-width="2.5" stroke-linecap="round"/>
+          </svg>
+          <h2 id="nearby-title">Find nearby stores</h2>
+          <div class="place-fields">
+            <label>ZIP code or city
+              <input id="place-input" list="place-hints" type="search" placeholder="ZIP or city" maxlength="80" spellcheck="false" enterkeyhint="search" aria-describedby="place-message">
+              <datalist id="place-hints"></datalist>
+            </label>
+            <label>Distance
+              <select id="radius">
+                <option value="1">1 mile</option>
+                <option value="5">5 miles</option>
+                <option value="10" selected>10 miles</option>
+                <option value="20">20 miles</option>
+                <option value="30">30 miles</option>
+                <option value="any">Any distance</option>
+              </select>
+            </label>
+            <button type="submit">Find</button>
+          </div>
+        </form>
+        <div id="place-result" class="hidden">
+          <div class="place-info">
+            <div id="place-message" role="status"></div>
+            <button id="clear-place" type="button" class="text-button">Clear location</button>
+          </div>
+          <details id="nearby-results" open>
+            <summary><span id="place-summary" aria-live="polite"></span></summary>
+            <div class="check-tools">
+              <label><input id="nearby-all" type="checkbox"> Select all</label>
+              <button type="button" id="jump-results" class="text-button">Go to results ↓</button>
+            </div>
+            <div id="nearby-options" role="group" aria-label="Nearby stores"></div>
+          </details>
+        </div>
+      </section>
 
       <nav aria-label="Views">
         <button data-view="browse" class="active" aria-pressed="true">All <span id="browse-count" class="nav-count"></span></button>
         <button data-view="offers" aria-pressed="false">Deals <span id="offers-count" class="nav-count"></span></button>
-        <button data-view="compare" aria-pressed="false"><span>Cross<br>Matches</span></button>
+        <button data-view="compare" aria-pressed="false"><span>Cross Matches</span></button>
         <button data-view="sources" aria-pressed="false">Sources <span id="sources-count" class="nav-count"></span></button>
       </nav>
 
-      <section class="view-heading"><h2 id="view-title"></h2><div id="summary" class="summary" aria-live="polite"></div></section>
+      <section class="view-heading" id="results-heading" tabindex="-1"><h2 id="view-title"></h2><div id="summary" class="summary" aria-live="polite"></div></section>
 
       <section id="filter-panel" class="filter-panel" aria-label="Filters">
         <label class="filter-search">
           <span>Search</span>
           <input id="search" type="search" placeholder="Search by name, brand or source…">
         </label>
-        <div class="filter-control source-control">
+        <div id="manual-sources" class="filter-control source-control">
           <span id="source-label">Sources</span>
           <button id="source-summary" class="filter-picker" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="source-picker" aria-describedby="source-label">All Sources</button>
         </div>
@@ -94,7 +146,7 @@
         <label class="filter-control sort-control product-filter">
           <span>Sort</span>
           <select id="sort">
-            <option value="name">Sort</option>
+            <option value="name">Name A–Z</option>
             <option value="price-asc">Price: Low to High</option>
             <option value="price-desc">Price: High to Low</option>
             <option value="discount">Largest Discount</option>
@@ -118,7 +170,12 @@
       <p id="view-note" class="view-note"></p>
       <section id="content" class="cards"></section>
       <div class="more-wrap"><button id="load-more" class="ghost hidden" type="button">Show more</button></div>
-      <footer id="footer-note" class="footer-note"></footer>
+      <footer class="footer-note"><span id="footer-note"></span>
+        <span class="credits">Approximate locations from the US Census and regional postal data adapted from
+          <a href="https://www.geonames.org/" referrerpolicy="no-referrer">GeoNames</a>
+          (<a href="https://creativecommons.org/licenses/by/4.0/" referrerpolicy="no-referrer">CC BY 4.0</a>).
+        </span>
+      </footer>
     </section>
   </main>
   <script src="app.js"></script>

@@ -1,5 +1,5 @@
 const $ = (id) => typeof document !== "undefined" ? document.getElementById(id) : null;
-const state = { data:null, view:"browse", pending:null, savedFilters:null, previousAttribute:"", browseFilters:null, dealFilters:null, limit:60, sources:[], sizes:[], sizeBuckets:[], sizeGroup:null, sessionPassword:null, checking:false, lastCheck:0, refreshEpoch:0 };
+const state = { data:null, area:null, cities:new Map(), mapped:[], view:"browse", pending:null, savedFilters:null, previousAttribute:"", browseFilters:null, dealFilters:null, limit:60, sources:[], sizes:[], sizeBuckets:[], sizeGroup:null, sessionPassword:null, checking:false, lastCheck:0, refreshEpoch:0 };
 
 async function unpack(bytes) {
   if (!("DecompressionStream" in window)) throw new Error("Unsupported browser");
@@ -136,11 +136,161 @@ function compareFilterDefaults(values){
 function sourceSelection(value){return [...new Set((Array.isArray(value)?value:value?[value]:[]).filter(v=>typeof v==="string"&&v))];}
 function matchesSource(item,selected){return !selected.length || selected.includes(item.a);}
 function setSources(value){
-  const available=new Set((state.data?.s||[]).map(s=>s.a));
+  const available=new Set((state.data?.s||[]).filter(s=>s.s!=="unavailable").map(s=>s.a));
   state.sources=sourceSelection(value).filter(id=>available.has(id));
   const sources=state.data?.s||[];
   $("source-summary").textContent=state.sources.length===0?"All Sources":state.sources.length===1?sources.find(s=>s.a===state.sources[0])?.n||"1 source":`${state.sources.length} sources selected`;
   $("source-options").querySelectorAll("input").forEach(input=>{input.checked=input.dataset.source?state.sources.includes(input.dataset.source):!state.sources.length;});
+}
+
+// Origins and store coordinates are loaded only from the unlocked catalog.
+// ZIPs are strings so leading zeroes survive input, lookup and refresh.
+function placeKey(value){
+  return value.toLowerCase().replace(/[.'’]/g,"").replace(/[,\s-]+/g," ").trim()
+    .replace(/\bmt\b/g,"mount").replace(/\btwp\b/g,"township")
+    .replace(/ new jersey$/," nj").replace(/ pennsylvania$/," pa")
+    .replace(/ delaware$/," de").replace(/ maryland$/," md");
+}
+function cityIndex(places){
+  const index=new Map();
+  for(const [name,point] of Object.entries(places?.cities||{})){
+    const key=placeKey(name);
+    const bare=key.replace(/ (nj|pa|de|md)$/,"");
+    const city=[name,...point];
+    index.set(key,city);
+    if(!index.has(bare)||key.endsWith(" nj")) index.set(bare,city);
+  }
+  return index;
+}
+function findOrigin(value,places,index){
+  const query=value.trim();
+  const zip=query.match(/^(\d{5})(?:-\d{4})?$/)?.[1];
+  if(!zip) return index.get(placeKey(query));
+  const row=places?.zips?.[zip];
+  return row && [zip+" · "+row[0],row[1],row[2]];
+}
+function distanceMiles([,lat,lon],[,destLat,destLon]){
+  const rad=Math.PI/180;
+  const a=Math.sin((destLat-lat)*rad/2)**2+
+    Math.cos(lat*rad)*Math.cos(destLat*rad)*Math.sin((destLon-lon)*rad/2)**2;
+  return 3958.7613*2*Math.asin(Math.sqrt(Math.min(1,a)));
+}
+function nearbyRows(sources,origin,radius){
+  const limit=radius==="any"?Infinity:Number(radius);
+  return sources.filter(s=>s.geo && s.s!=="unavailable")
+    .map(s=>({source:s,miles:distanceMiles(origin,s.geo)}))
+    .filter(row=>Number.isFinite(row.miles)&&row.miles<=limit)
+    .sort((a,b)=>a.miles-b.miles || a.source.n.localeCompare(b.source.n));
+}
+function milesLabel(miles){
+  return (miles<.05?"&lt;0.1":miles.toFixed(1))+" mi";
+}
+function cardStore(item){
+  const miles=state.area?.distances.get(item.a);
+  return esc(item.A||"")+(miles==null?"":` <span class="card-distance">· ${milesLabel(miles)}</span>`);
+}
+function localName(source){
+  // The town has its own line in the distance list.
+  for(const suffix of [" "+source.geo[0], " ("+source.geo[0]+")"]){
+    if(source.n.endsWith(suffix)) return source.n.slice(0,-suffix.length);
+  }
+  return source.n;
+}
+function inArea(item){
+  return !state.area || state.area.selected.has(item.a);
+}
+function included(item){
+  return state.area ? inArea(item) : matchesSource(item,state.sources);
+}
+function areaChanged(){
+  const area=state.area;
+  const {p=[],o=[],s=[]}=state.data;
+  $("browse-count").textContent=(area?p.filter(inArea):p).length.toLocaleString();
+  $("offers-count").textContent=(area?o.filter(inArea):o).length.toLocaleString();
+  $("sources-count").textContent=area?area.selected.size:s.length;
+  $("manual-sources").classList.toggle("hidden",!!area);
+  $("filter-panel").classList.toggle("by-place",!!area);
+  const nearest=$("sort").querySelector('option[value="nearest"]');
+  if(nearest) nearest.hidden=!area;
+  if(!area){
+    if($("sort").value==="nearest") $("sort").value="name";
+    return;
+  }
+  const total=area.rows.length, count=area.selected.size;
+  $("place-summary").textContent=`${count} of ${total} ${total===1?"store":"stores"} selected`;
+  $("nearby-all").checked=count===total && total>0;
+  $("nearby-all").indeterminate=count>0 && count<total;
+}
+function updateArea({preserve=false,submitted=false}={}){
+  const value=$("place-input").value.trim(), radius=$("radius").value;
+  const previous=state.area;
+  const origin=findOrigin(value,state.data.places,state.cities);
+  const rows=origin?nearbyRows(state.mapped,origin,radius):[];
+  // An empty set is intentional. Never interpret no matches or no checks as "all".
+  const selected=new Set(rows.map(r=>r.source.a).filter(id=>!preserve || !previous || previous.selected.has(id)));
+  const distances=new Map(rows.map(r=>[r.source.a,r.miles]));
+  state.area=value?{origin,rows,selected,distances}:null;
+  $("place-result").classList.toggle("hidden",!value);
+  $("nearby-results").classList.toggle("hidden",!rows.length);
+  if(!preserve) $("nearby-results").open=true;
+  const error=submitted || /^\d{5}/.test(value);
+  $("place-input").setAttribute("aria-invalid",String(!!value&&!origin&&error));
+  $("place-message").textContent=!value?"":!origin?
+    (error?"Location not found. Try a New Jersey city or regional ZIP code.":"Enter a full city name or five-digit ZIP code."):
+    !rows.length?`No stores within ${radius} ${radius==="1"?"mile":"miles"} of ${origin[0]}. Try a wider distance.`:
+    `${origin[0]} · Straight-line miles from the ${/^\d/.test(value)?"ZIP area":"city"} center`;
+  $("nearby-options").innerHTML=rows.map(({source:s,miles})=>
+    `<label><input type="checkbox" data-near="${esc(s.a)}" ${selected.has(s.a)?"checked":""}>
+      <span><strong>${esc(localName(s))}</strong><small>${esc(s.geo[0])}${s.offersOnly?" · Deals only":""}</small></span>
+      <b>${milesLabel(miles)}</b></label>`
+  ).join("");
+  areaChanged();
+}
+function searchPlace(submitted=false){
+  const input=$("place-input"), key=placeKey(input.value);
+  const hints=key.length>=2&&!/^\d/.test(key)?[...state.cities]
+    .filter(([city])=>city.startsWith(key)&&/ (nj|pa|de|md)$/.test(city))
+    .slice(0,8).map(([,row])=>`<option value="${esc(row[0])}"></option>`):[];
+  $("place-hints").innerHTML=hints.join("");
+  updateArea({submitted});
+  filterChanged();
+}
+function clearPlace(){
+  $("place-input").value="";
+  $("place-hints").innerHTML="";
+  $("radius").value="10";
+  updateArea();
+}
+function setupArea(){
+  $("place-form").addEventListener("submit",event=>{
+    event.preventDefault();
+    if(!$("place-input").value.trim()){ $("place-input").focus(); return; }
+    searchPlace(true);
+    if(state.area.origin) $("place-input").blur();
+  });
+  $("place-input").addEventListener("input",()=>searchPlace());
+  $("radius").addEventListener("change",()=>searchPlace(true));
+  $("clear-place").addEventListener("click",()=>{clearPlace();filterChanged();$("place-input").focus();});
+  $("nearby-options").addEventListener("change",event=>{
+    const input=event.target, id=input.dataset.near;
+    if(!id || !state.area) return;
+    if(input.checked) state.area.selected.add(id);
+    else state.area.selected.delete(id);
+    areaChanged();
+    filterChanged();
+  });
+  $("nearby-all").addEventListener("change",event=>{
+    const {selected,rows}=state.area;
+    selected.clear();
+    if(event.target.checked) for(const row of rows) selected.add(row.source.a);
+    $("nearby-options").querySelectorAll("input").forEach(box=>{box.checked=event.target.checked;});
+    areaChanged();
+    filterChanged();
+  });
+  $("jump-results").addEventListener("click",()=>{
+    $("results-heading").focus({preventScroll:true});
+    $("results-heading").scrollIntoView({block:"start"});
+  });
 }
 
 function imageMarkup(item){
@@ -214,7 +364,8 @@ function compareNumber(a,b,descending=false){
 }
 function compareItems(a,b,sort,key=""){
   let result=0;
-  if(sort==="price-asc") result=compareNumber(a.p,b.p);
+  if(sort==="nearest" && state.area) result=state.area.distances.get(a.a)-state.area.distances.get(b.a);
+  else if(sort==="price-asc") result=compareNumber(a.p,b.p);
   else if(sort==="price-desc") result=compareNumber(a.p,b.p,true);
   else if(sort==="discount") result=compareNumber(a.d,b.d,true);
   else if(sort==="metric-h") result=descNumber(metricValue(a.h),metricValue(b.h));
@@ -260,7 +411,7 @@ function itemCard(p){
   const focus = selected && selectedValue !== null
     ? `<div class="focus-metric"><span>${esc(selected)}</span><strong>${pct(selectedValue)}</strong></div>` : "";
   return `<article class="card">
-    <div class="card-top"><div class="store">${esc(p.A||"")}</div>${sale}</div>
+    <div class="card-top"><div class="store">${cardStore(p)}</div>${sale}</div>
     ${imageMarkup(p)}
     <div class="brand">${esc(p.b||"Source listing")}</div>
     <h3>${esc(p.n||"")}</h3>
@@ -278,7 +429,7 @@ function offerCard(p){
   const old=p.s==="stale" || (p.t && Date.now()-Date.parse(p.t)>24*60*60*1000);
   const badge=old?`<span class="badge warning">Earlier promotion · verify dates</span>`:"";
   const details=p.m?`<p class="offer-details">${esc(p.m)}</p>`:"";
-  return `<article class="card offer-card"><div class="card-top"><div class="store">${esc(p.A||"")}</div><span class="badge">${p.k==="notice"?"Schedule & eligibility":p.k==="banner"?"Posted notice":"Store promotion"}</span></div>
+  return `<article class="card offer-card"><div class="card-top"><div class="store">${cardStore(p)}</div><span class="badge">${p.k==="notice"?"Schedule & eligibility":p.k==="banner"?"Posted notice":"Store promotion"}</span></div>
     ${badge}${imageMarkup(p)}<h3>${esc(p.n||"")}</h3>
     ${p.k==="notice"?`<details class="offer-terms"><summary>View offers, schedule & conditions</summary>${details}</details>`:details}
     ${p.t?`<div class="meta">Observed ${esc(dateLabel(p.t))}</div>`:""}
@@ -290,7 +441,7 @@ function filtered(){
   const attribute=$("attribute-filter").value;
   let items=[...(state.view==="offers" ? state.data.o||[] : state.data.p||[])];
   if(q) items=items.filter(p=>[p.n,p.b,p.c,p.t,p.A,...(state.view==="offers"?[p.m]:[])].some(x=>String(x||"").toLowerCase().includes(q)));
-  items=items.filter(p=>matchesSource(p,state.sources));
+  items=items.filter(included);
   if(state.view!=="offers"){
     if(group) items=items.filter(p=>p.c===group);
     if(state.sizes.length) items=items.filter(p=>state.sizes.includes(sizeBucket(p.w,state.sizeBuckets)));
@@ -310,8 +461,8 @@ function renderBrowse(){
   $("summary").innerHTML=`<strong>${items.length.toLocaleString()} ${noun}</strong><span>${items.length>visible.length?`Showing ${visible.length.toLocaleString()}`:""}</span>`;
   let note=offers ? state.data.l?.dealNote||"Check current terms at the source." : attribute ? `Products without a reported ${attribute} concentration are excluded.` : $("sort").value.startsWith("metric-h") ? "Only the selected unit is ranked. Other or missing measurements appear last; ranges use their lower value." : "";
   if(offers){
-    const missing=(state.data.s||[]).filter(s=>matchesSource(s,state.sources)&&s.d!=="checked");
-    if(missing.length) note+=` Separate promotion coverage is incomplete for ${missing.map(s=>s.n).join(", ")}; their menus may have additional offers.`;
+    const missing=(state.data.s||[]).filter(s=>included(s)&&s.d!=="checked");
+    if(missing.length) note+=` Separate promotion coverage is incomplete for ${missing.length>3?missing.length+" stores":missing.map(s=>s.n).join(", ")}. See Sources for details.`;
   }
   $("view-note").textContent=note;
   $("content").innerHTML=visible.map(offers?offerCard:itemCard).join("") || emptyState(offers?"No matching promotions":"No matching products");
@@ -324,8 +475,9 @@ function renderCompare(){
   const matches=[...groups.values()].filter(g=>new Set(g.map(x=>x.a)).size>1);
   $("summary").innerHTML=`<strong>${matches.length} cross-source matches</strong>`;
   $("view-note").textContent="Same reported brand, name, type and size. Check each source for batch details and current availability.";
-  $("load-more").classList.add("hidden");
-  $("content").innerHTML=matches.map(group=>{
+  $("load-more").classList.toggle("hidden",matches.length<=state.limit);
+  $("load-more").textContent=`Show ${Math.min(60,Math.max(0,matches.length-state.limit))} more`;
+  $("content").innerHTML=matches.slice(0,state.limit).map(group=>{
     const p=group[0];
     const rows=group.sort((a,b)=>compareNumber(a.p,b.p)).map(x=>
       `<div class="compare-row"><div>${sourceLink(x.l,x.A||"Source")}</div><strong>${x.p==null?"Unavailable":money(x.p)}</strong></div>`
@@ -334,7 +486,7 @@ function renderCompare(){
   }).join("") || emptyState("No exact matches across these sources");
 }
 function renderSources(){
-  const sources=state.data.s||[];
+  const sources=state.area?state.area.rows.map(row=>row.source).filter(inArea):state.data.s||[];
   $("summary").innerHTML=`<strong>${sources.length} sources</strong>`;
   $("view-note").textContent="A refreshed catalog can include earlier store snapshots. The dates below show the last successful collection for each source.";
   $("load-more").classList.add("hidden");
@@ -347,7 +499,7 @@ function renderSources(){
 }
 function renderFilterChips(){
   const ids=state.view==="offers"?["search"]:["search","group-filter","attribute-filter"];
-  const sourceChips=state.sources.map(id=>{const name=sourceState(id)?.n||id;return `<button class="filter-chip" type="button" data-source-clear="${esc(id)}" aria-label="${esc(`Remove ${name}`)}">${esc(name)} <span aria-hidden="true">×</span></button>`;}).join("");
+  const sourceChips=(state.area?[]:state.sources).map(id=>{const name=sourceState(id)?.n||id;return `<button class="filter-chip" type="button" data-source-clear="${esc(id)}" aria-label="${esc(`Remove ${name}`)}">${esc(name)} <span aria-hidden="true">×</span></button>`;}).join("");
   const sizeChips=state.view==="offers"?"":state.sizes.map(size=>`<button class="filter-chip" type="button" data-size-clear="${size}" aria-label="Remove ~${sizeLabel(size)}">~${sizeLabel(size)} <span aria-hidden="true">×</span></button>`).join("");
   $("active-filters").innerHTML=sourceChips+sizeChips+ids.filter(id=>$(id).value).map(id=>{
     const el=$(id), text=id==="search"?`Search: ${el.value}`:el.options[el.selectedIndex]?.text||el.value;
@@ -363,7 +515,15 @@ function render(){
   const title={browse:"Explore the menu",offers:"Deals worth a closer look",compare:"Compare across sources",sources:"Your menu sources"};
   $("view-title").textContent=title[state.view];
   renderFilterChips();
-  if(state.view==="compare") renderCompare();
+  if(state.area && !state.area.selected.size){
+    $("summary").textContent="0 results";
+    $("view-note").textContent="";
+    $("load-more").classList.add("hidden");
+    const message=!state.area.origin?"Enter a ZIP code or city to see results":
+      state.area.rows.length?"Select at least one store above":"Try a wider search distance";
+    $("content").innerHTML=`<div class="empty-state"><h3>${message}</h3></div>`;
+  }
+  else if(state.view==="compare") renderCompare();
   else if(state.view==="sources") renderSources();
   else renderBrowse();
   $("content").querySelectorAll("[data-reset]").forEach(b=>b.addEventListener("click",resetFilters));
@@ -373,7 +533,7 @@ function render(){
     if(img.complete && img.naturalWidth===0) hide();
   });
 }
-function resetFilters(){applyFilterState(blankFilters());state.limit=60;render();}
+function resetFilters(){clearPlace();applyFilterState(blankFilters());state.limit=60;render();}
 function filterChanged(){
   if($("group-filter").value!==state.sizeGroup) updateSizeOptions();
   state.limit=60;render();
@@ -395,7 +555,7 @@ function applyFilterState(values){
   $("group-filter").value=values.group||"";
   updateSizeOptions(values.size||[]);
   $("attribute-filter").value=values.attribute||"";
-  $("sort").value=values.sort||"name";
+  $("sort").value=values.sort==="nearest"&&!state.area?"name":values.sort||"name";
   state.previousAttribute=values.attribute||"";
 }
 function switchView(nextView){
@@ -429,14 +589,19 @@ function initData(data,preserve=false){
   document.title=labels.bn||"View";
   $("intro").textContent=labels.intro||"";
   $("footer-note").textContent=labels.foot||"";
-  $("browse-count").textContent=(data.p||[]).length.toLocaleString();
-  $("offers-count").textContent=(data.o||[]).length;
-  $("sources-count").textContent=(data.s||[]).length;
+  state.cities=cityIndex(data.places);
+  const stocked=new Set((data.p||[]).map(p=>p.a));
+  const promoted=new Set((data.o||[]).map(o=>o.a));
+  state.mapped=(data.s||[]).filter(s=>s.geo && (stocked.has(s.a)||promoted.has(s.a)))
+    .map(s=>({...s,offersOnly:!stocked.has(s.a)}));
+  $("nearby").classList.toggle("hidden",!data.places);
+  if(current) updateArea({preserve:true});
+  else clearPlace();
   const oldSources=(data.s||[]).filter(isStale).length;
   $("freshness").textContent=`Catalog collected ${dateLabel(data.g)}${oldSources?` · ${oldSources} earlier source snapshot${oldSources===1?"":"s"}`:""}`;
   state.lastCheck=Date.now();
 
-  const sources=[...(data.s||[])].sort((a,b)=>String(a.n).localeCompare(String(b.n)));
+  const sources=(data.s||[]).filter(s=>s.s!=="unavailable").sort((a,b)=>String(a.n).localeCompare(String(b.n)));
   $("source-options").innerHTML=`<label><input type="checkbox" id="source-all"> All Sources</label>`+sources.map(s=>`<label><input type="checkbox" data-source="${esc(s.a)}"> ${esc(s.n)}</label>`).join("");
 
   const groups=[...new Set((data.p||[]).map(p=>p.c).filter(Boolean))].sort();
@@ -447,7 +612,8 @@ function initData(data,preserve=false){
   $("attribute-filter").innerHTML=`<option value="">${esc(labels.af||"Any")}</option>`+attrs.map(v=>`<option value="${esc(v)}">${esc(v)}</option>`).join("");
 
   $("sort").innerHTML=`
-    <option value="name">Sort</option>
+    <option value="name">Name A–Z</option>
+    <option value="nearest" ${state.area?"":"hidden"}>Nearest first</option>
     <option value="price-asc">Price: Low to High</option>
     <option value="price-desc">Price: High to Low</option>
     <option value="discount">Largest Discount</option>
@@ -508,6 +674,7 @@ async function checkForUpdates(manual=false){
 }
 
 if(typeof document !== "undefined"){
+  setupArea();
   $("unlock-form").addEventListener("submit", e=>{e.preventDefault();tryUnlock($("password").value,$("remember").checked);});
   $("age-yes").addEventListener("click",approveAge);
   $("age-no").addEventListener("click",declineAge);
@@ -564,7 +731,7 @@ if(typeof module !== "undefined" && module.exports){
   module.exports={
     attributeValue,hasAttribute,compareItems,metricNumber,rememberedAgeMatches,
     unitValueMarkup,nextAttributeSort,compareFilterDefaults,metricValue,safeUrl,compareNumber,
-    sourceSelection,matchesSource,imageMarkup,sizeBucketsFor,sizeBucket,sizeSelection
+    cityIndex,findOrigin,distanceMiles,nearbyRows,sourceSelection,matchesSource,imageMarkup,sizeBucketsFor,sizeBucket,sizeSelection
   };
 }
 
